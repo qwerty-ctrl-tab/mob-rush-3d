@@ -1,0 +1,8 @@
+node_modules/
+www/
+android/app/src/main/assets/public/
+build/
+.gradle/
+android/local.properties
+record-test.html
+.DS_Store

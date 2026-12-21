@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Mob Rush 3D</string>
+    <string name="title_activity_main">Mob Rush 3D</string>
+    <string name="package_name">com.mobrush.game</string>
+    <string name="custom_url_scheme">com.mobrush.game</string>
+</resources>
