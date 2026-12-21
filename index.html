@@ -463,7 +463,7 @@ let levelLen = 400, finishZ = 0;
 let levelGroup = null;
 let castle = null, chest = null;
 let gates=[], pads=[], enemies=[], launchers=[], coinsArr=[], saws=[], barriers=[];
-let flyers=[], particles=[], floats=[], clouds=[];
+let flyers=[], particles=[], floats=[], clouds=[], dying=[];
 let activeMobs=[], personPool=[];
 let fightingEnemy = null;
 let combatTimer = 0, castleTimer = 0, sawGlobalCd = 0;
@@ -483,11 +483,17 @@ function getPerson(){
   scene.add(p.group); // re-parent pooled people (e.g. ex-enemies) back to the scene
   dressPerson(p, mobMat, mobPantsMat, mobShoeMat); // recruits always wear mob colours
   p.group.visible = true; p.group.rotation.set(0,0,0);
+  p.spawnT = 0; // elastic pop-in when animatePerson next runs
   return p;
 }
 function releasePerson(p){
   p.group.visible = false;
   p.group.position.set(0,-50,0);
+  p.bodyG.rotation.set(0,0,0); p.bodyG.scale.set(1,1,1); p.bodyG.position.set(0,0,0);
+  p.armL.rotation.set(0,0,0); p.armR.rotation.set(0,0,0);
+  p.legL.rotation.set(0,0,0); p.legR.rotation.set(0,0,0);
+  p.headG.rotation.set(0,0,0);
+  p.spawnT = 1; p.squash = 0;
   personPool.push(p);
 }
 function setMobCount(n, burstColor=0x2b8cff){
@@ -500,7 +506,10 @@ function setMobCount(n, burstColor=0x2b8cff){
   while (activeMobs.length > n){
     const p = activeMobs.pop();
     spawnBurst(p.group.position, burstColor, 5, 1.6, 2.2, 0.09);
-    releasePerson(p);
+    // knocked out: falls over (see animate loop), then returns to the pool
+    p.dieDir = Math.random() < 0.5 ? -1 : 1; p.dieT = 0;
+    dying.push(p);
+    if (dying.length > 36) releasePerson(dying.shift());
   }
   updateMobHud(true);
 }
@@ -892,15 +901,16 @@ function clearLevel(){
     });
     scene.remove(levelGroup);
   }
-  // release enemy + launcher-ammo people back to scene pool limbo (hidden)
-  enemies.forEach(cl=> cl.persons.forEach(p=>{ p.group.visible=false; p.group.position.set(0,-50,0); personPool.push(p); }));
-  launchers.forEach(l=> l.ammo.forEach(p=>{ p.group.visible=false; p.group.position.set(0,-50,0); personPool.push(p); }));
+  // release enemy + launcher-ammo people back to scene pool limbo (hidden, rig reset)
+  enemies.forEach(cl=> cl.persons.forEach(p=> releasePerson(p)));
+  launchers.forEach(l=> l.ammo.forEach(p=> releasePerson(p)));
   flyers.forEach(f=> releasePerson(f.person));
   gates=[]; pads=[]; enemies=[]; launchers=[]; coinsArr=[]; saws=[]; barriers=[];
   flyers=[]; clouds=[]; castle=null; chest=null; fightingEnemy=null;
   particles.forEach(p=> scene.remove(p.mesh)); particles=[];
   floats.forEach(f=> scene.remove(f.sp)); floats=[];
   activeMobs.forEach(p=> releasePerson(p)); activeMobs=[];
+  dying.forEach(p=>{ if (!personPool.includes(p)) releasePerson(p); }); dying=[];
 }
 
 function buildLevel(){
@@ -1043,40 +1053,74 @@ function killMobs(n, atPos, color=0xff5252){
 }
 
 function launchFlyer(person, to, dur, height, onLand){
+  person.spawnT = 1; person.squash = 0; // full size mid-flight; squash plays on landing instead
   flyers.push({ person, t:0, dur, height, onLand,
     from: person.group.position.clone(), to: to.clone() });
   person.armL.rotation.z =  2.5; person.armR.rotation.z = -2.5;
 }
 
 // ---------------- Update: people animation ----------------
-function animatePerson(p, mode, speedFactor, dt){
-  // mode: 'run' | 'fight' | 'idle'
+function animatePerson(p, mode, speedFactor, dt, lean = 0){
+  // mode: 'run' | 'fight' | 'idle'. Animates the inner bodyG rig (lean/bob/squash);
+  // p.group stays owned by the game logic (formation/flight positions).
+  let sy = 1, sxz = 1; // squash & stretch factors
   if (mode==='run'){
-    p.runPhase += dt * 11 * Math.max(0.4, speedFactor);
+    p.runPhase += dt * 11 * Math.max(0.4, speedFactor) * p.speedJitter;
     const s = Math.sin(p.runPhase), c = Math.sin(p.runPhase + Math.PI);
-    const amp = 0.75;
+    const amp = 0.88;
     p.legL.rotation.x = s*amp; p.legR.rotation.x = c*amp;
-    p.armL.rotation.x = c*amp*0.9; p.armR.rotation.x = s*amp*0.9;
-    p.armL.rotation.z = 0.12; p.armR.rotation.z = -0.12;
-    p.group.position.y = Math.abs(Math.sin(p.runPhase)) * 0.09;
-    p.headG.rotation.x = 0.08;
+    p.legL.rotation.z = 0.04; p.legR.rotation.z = -0.04;
+    p.armL.rotation.x = c*amp*0.95; p.armR.rotation.x = s*amp*0.95;
+    p.armL.rotation.z = 0.2; p.armR.rotation.z = -0.2; // elbows out while sprinting
+    p.bodyG.position.y = Math.abs(Math.sin(p.runPhase)) * 0.1;
+    p.bodyG.rotation.x = 0.16;                                   // forward lean
+    p.bodyG.rotation.z = Math.sin(p.runPhase)*0.055 - lean;      // sway + steering lean
+    p.headG.rotation.x = 0.1 + Math.sin(p.runPhase - 0.7)*0.07;  // head lag behind stride
+    p.headG.rotation.z = Math.sin(p.runPhase)*0.05 - lean*0.5;
+    p.headG.rotation.y = Math.sin(p.runPhase*0.5 + p.phase)*0.07;
+    const st = Math.sin(p.runPhase*2); sy += st*0.045; sxz -= st*0.03; // bounce stretch
   } else if (mode==='fight'){
-    p.runPhase += dt * 14;
-    const punch = Math.sin(p.runPhase) > 0 ? 1 : -1;
-    p.armL.rotation.x = -1.3 + punch*0.25;
-    p.armR.rotation.x = -1.3 - punch*0.25;
-    p.legL.rotation.x = 0.25; p.legR.rotation.x = -0.25;
-    p.group.position.y = Math.abs(Math.sin(p.runPhase*0.5)) * 0.04;
-    p.headG.rotation.x = 0.15;
-  } else {
+    p.runPhase += dt * 15 * p.speedJitter;
+    const jab = Math.sin(p.runPhase);
+    p.armL.rotation.x = -1.15 + jab*0.55;   // alternating jabs
+    p.armR.rotation.x = -1.15 - jab*0.55;
+    p.armL.rotation.z = 0.3; p.armR.rotation.z = -0.3;
+    p.legL.rotation.x = 0.3; p.legR.rotation.x = -0.3;  // braced stance
+    p.legL.rotation.z = 0.22; p.legR.rotation.z = -0.22;
+    p.bodyG.position.y = Math.abs(Math.sin(p.runPhase)) * 0.05;
+    p.bodyG.rotation.x = 0.3 + Math.abs(jab)*0.06;
+    p.bodyG.rotation.z = jab*0.07;
+    p.headG.rotation.x = 0.22; p.headG.rotation.y = 0; p.headG.rotation.z = 0;
+    sy += Math.abs(jab)*0.03;
+  } else { // idle: breathing, weight shift, looking around
     p.runPhase += dt * 2.2;
     const s = Math.sin(p.runPhase + p.phase);
     p.legL.rotation.x = 0; p.legR.rotation.x = 0;
-    p.armL.rotation.x = s*0.15; p.armR.rotation.x = -s*0.15;
-    p.armL.rotation.z = 0.12; p.armR.rotation.z = -0.12;
-    p.group.position.y = Math.abs(s) * 0.035;
-    p.headG.rotation.x = 0;
+    p.legL.rotation.z = 0.05; p.legR.rotation.z = -0.05;
+    p.armL.rotation.x = s*0.14; p.armR.rotation.x = -s*0.14;
+    p.armL.rotation.z = 0.14; p.armR.rotation.z = -0.14;
+    p.bodyG.position.y = Math.abs(s) * 0.03;
+    p.bodyG.rotation.x = 0.03;
+    p.bodyG.rotation.z = Math.sin(p.runPhase*0.45 + p.phase)*0.035;
+    p.headG.rotation.x = 0.02;
+    p.headG.rotation.y = Math.sin(p.runPhase*0.38 + p.phase)*0.38;
+    p.headG.rotation.z = Math.sin(p.runPhase*0.5 + p.phase)*0.05;
+    sy += Math.sin(p.runPhase*1.7 + p.phase)*0.02; // breathing
   }
+  // spawn pop (ease-out-back overshoot) — set in getPerson()
+  if (p.spawnT < 1){
+    p.spawnT = Math.min(1, p.spawnT + dt*2.8);
+    const t = p.spawnT, c1 = 1.70158, c3 = c1 + 1;
+    const e = Math.max(0.05, 1 + c3*Math.pow(t-1,3) + c1*Math.pow(t-1,2));
+    sxz *= e; sy *= e;
+  }
+  // landing squash — set to 1 on touchdown, springs back to normal
+  if (p.squash > 0){
+    p.squash = Math.max(0, p.squash - dt*3);
+    const q = Math.sin(p.squash * Math.PI*0.5);
+    sy *= 1 - 0.3*q; sxz *= 1 + 0.22*q;
+  }
+  p.bodyG.scale.set(sxz, sy, sxz);
 }
 
 // ---------------- Update: main loop ----------------
@@ -1209,6 +1253,7 @@ function animate(){
           const to = new THREE.Vector3(leader.x + s.x, 0, leader.z + runSpeedOf()*dur + s.z);
           launchFlyer(p, to, dur, 4.6, ()=>{
             activeMobs.push(p);
+            p.squash = 1; // landing squash
             p.group.rotation.set(0,0,0);
             spawnBurst(p.group.position.clone().setY(0.4), 0xffffff, 4, 1.2, 1.8, 0.7);
             sfx.pop(); updateMobHud(true);
@@ -1306,6 +1351,17 @@ function animate(){
     }
   }
 
+  // ----- dying members fall over, then return to the pool -----
+  for (let i=dying.length-1;i>=0;i--){
+    const p = dying[i];
+    p.dieT += dt/0.45;
+    const t = Math.min(1, p.dieT);
+    const fall = t*t*(3-2*t); // smoothstep
+    p.bodyG.rotation.x = fall * Math.PI*0.5 * (p.dieDir || 1);
+    p.bodyG.position.y = Math.sin(t*Math.PI)*0.03;
+    if (p.dieT >= 1){ releasePerson(p); dying.splice(i,1); }
+  }
+
   // ----- mob follow + animation -----
   const runFactor = playing && !fighting ? 1 : (fighting ? 0.3 : 0);
   const mobMode = state==='menu' ? 'idle' : (fighting ? 'fight' : (playing ? 'run' : 'idle'));
@@ -1318,10 +1374,10 @@ function animate(){
     const k = Math.min(1, dt*10);
     p.group.position.x += (tx - p.group.position.x) * k;
     p.group.position.z += (tz - p.group.position.z) * k;
-    // face movement direction slightly
+    // face movement direction slightly + lean into lateral movement
     const dx = tx - p.group.position.x;
     p.group.rotation.y = THREE.MathUtils.clamp(dx*0.35, -0.5, 0.5);
-    animatePerson(p, mobMode, runFactor, dt);
+    animatePerson(p, mobMode, runFactor, dt, THREE.MathUtils.clamp(dx*0.9, -0.32, 0.32));
   }
 
   // ----- enemy idle animation -----
