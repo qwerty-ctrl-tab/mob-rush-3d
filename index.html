@@ -264,39 +264,132 @@ const clock = new THREE.Clock();
 
 // ---------------- Shared geometry / materials ----------------
 const G = {
-  body:  new THREE.CapsuleGeometry(0.26, 0.42, 4, 10),
-  head:  new THREE.SphereGeometry(0.26, 14, 12),
-  eye:   new THREE.SphereGeometry(0.045, 6, 6),
-  limb:  new THREE.CapsuleGeometry(0.09, 0.26, 3, 8),
+  body:  new THREE.CapsuleGeometry(0.26, 0.42, 5, 14),
+  head:  new THREE.SphereGeometry(0.26, 18, 14),
+  eye:   new THREE.SphereGeometry(0.055, 8, 8),
+  limb:  new THREE.CapsuleGeometry(0.09, 0.26, 4, 10),
+  hairDome: new THREE.SphereGeometry(0.285, 16, 10, 0, Math.PI*2, 0, Math.PI*0.58),
+  bun:   new THREE.SphereGeometry(0.115, 10, 8),
+  spike: new THREE.ConeGeometry(0.075, 0.24, 7),
+  brim:  new THREE.CylinderGeometry(0.17, 0.19, 0.035, 14),
+  shorts: new THREE.SphereGeometry(0.27, 14, 10),
+  sleeve: new THREE.SphereGeometry(0.135, 10, 8),
+  shoe:  new THREE.SphereGeometry(0.115, 10, 8),
+  pack:  new THREE.SphereGeometry(0.3, 12, 10),
   coin:  new THREE.CylinderGeometry(0.42, 0.42, 0.12, 20).rotateX(Math.PI/2),
   particle: new THREE.SphereGeometry(0.11, 6, 5),
   box:   new THREE.BoxGeometry(1,1,1),
 };
 const mobMat   = new THREE.MeshStandardMaterial({ color: SKINS[save.skin].color, roughness:0.55, metalness:0.05 });
 const enemyMat = new THREE.MeshStandardMaterial({ color: 0xe23b3b, roughness:0.55, metalness:0.05 });
+const mobPantsMat   = new THREE.MeshStandardMaterial({ color: new THREE.Color(SKINS[save.skin].color).multiplyScalar(0.5), roughness:0.8 });
+const enemyPantsMat = new THREE.MeshStandardMaterial({ color: 0x333a45, roughness:0.85 });
+const mobShoeMat    = new THREE.MeshStandardMaterial({ color: 0xf7f7f7, roughness:0.6 });
+const enemyShoeMat  = new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness:0.6 });
 const headMat  = new THREE.MeshStandardMaterial({ color: 0xffd9b0, roughness:0.7 });
 const darkMat  = new THREE.MeshStandardMaterial({ color: 0x222222, roughness:0.6 });
 const coinMat  = new THREE.MeshStandardMaterial({ color: 0xffc21c, roughness:0.25, metalness:0.75, emissive:0x664400 });
+// Per-person variety: skin tones, hair colours, backpack/cap accents (shared materials, picked once per person).
+const skinTones = [headMat,
+  new THREE.MeshStandardMaterial({ color:0xf1c27d, roughness:0.7 }),
+  new THREE.MeshStandardMaterial({ color:0xe0ac69, roughness:0.7 }),
+  new THREE.MeshStandardMaterial({ color:0xa06a42, roughness:0.7 }),
+  new THREE.MeshStandardMaterial({ color:0xffdbac, roughness:0.7 }),
+];
+const hairMats = [0x3b2314, 0x6b4423, 0x1e1e1e, 0xb5522d, 0xd9b380, 0x8a8a8a]
+  .map(c => new THREE.MeshStandardMaterial({ color:c, roughness:0.9 }));
+const accentMats = [0xff5252, 0xffd83d, 0x37e08b, 0x00bcd4, 0xff6bcb, 0xff8a1e]
+  .map(c => new THREE.MeshStandardMaterial({ color:c, roughness:0.65 }));
 
-function makePerson(bodyMat){
+function setMobSkin(hex){
+  mobMat.color.setHex(hex);
+  mobPantsMat.color.setHex(hex).multiplyScalar(0.5);
+}
+
+// Stylized low-poly character: shirt + shorts + sneakers, skin-tone head with
+// hair/cap/bun/spikes, optional backpack. `bodyG` is the inner rig that gets
+// lean/bob/squash animation; `group` is positioned by the game logic.
+function makePerson(bodyMat, pantsMat = mobPantsMat, shoeMat = mobShoeMat){
+  const rpick = arr => arr[Math.floor(Math.random()*arr.length)];
+  const skin = rpick(skinTones);
   const g = new THREE.Group();
-  const body = new THREE.Mesh(G.body, bodyMat); body.position.y = 0.80; g.add(body);
-  const headG = new THREE.Group(); headG.position.y = 1.34; g.add(headG);
-  const head = new THREE.Mesh(G.head, headMat); headG.add(head);
-  [-0.095, 0.095].forEach(x=>{
-    const eye = new THREE.Mesh(G.eye, darkMat); eye.position.set(x, 0.03, 0.225); headG.add(eye);
-  });
-  function limb(x, y){
-    const pivot = new THREE.Group(); pivot.position.set(x, y, 0);
-    const m = new THREE.Mesh(G.limb, bodyMat); m.position.y = -0.21; pivot.add(m); g.add(pivot);
-    return pivot;
+  const bodyG = new THREE.Group(); g.add(bodyG);
+
+  // legs with sneakers
+  function leg(x){
+    const pivot = new THREE.Group(); pivot.position.set(x, 0.54, 0);
+    const limb = new THREE.Mesh(G.limb, skin); limb.position.y = -0.22; pivot.add(limb);
+    const shoe = new THREE.Mesh(G.shoe, shoeMat);
+    shoe.scale.set(0.95, 0.55, 1.55); shoe.position.set(0, -0.47, 0.06); pivot.add(shoe);
+    bodyG.add(pivot);
+    return { pivot, shoe };
   }
-  const armL = limb(-0.34, 1.04), armR = limb(0.34, 1.04);
-  const legL = limb(-0.14, 0.50), legR = limb(0.14, 0.50);
+  const legL = leg(-0.14), legR = leg(0.14);
+
+  // shorts + torso (shirt)
+  const shorts = new THREE.Mesh(G.shorts, pantsMat);
+  shorts.scale.set(1.12, 0.78, 0.95); shorts.position.y = 0.58; bodyG.add(shorts);
+  const torso = new THREE.Mesh(G.body, bodyMat);
+  torso.scale.set(1.12, 1.0, 0.9); torso.position.y = 0.92; bodyG.add(torso);
+
+  // optional backpack (readable silhouette from the chase camera behind)
+  let pack = null;
+  if (Math.random() < 0.35){
+    pack = new THREE.Mesh(G.pack, rpick(accentMats));
+    pack.scale.set(0.62, 0.82, 0.42); pack.position.set(0, 0.94, -0.27); bodyG.add(pack);
+  }
+
+  // arms: shirt sleeve + skin forearm
+  function arm(x){
+    const pivot = new THREE.Group(); pivot.position.set(x, 1.16, 0);
+    const sleeve = new THREE.Mesh(G.sleeve, bodyMat); sleeve.scale.set(1, 1.3, 1); sleeve.position.y = -0.03; pivot.add(sleeve);
+    const fore = new THREE.Mesh(G.limb, skin); fore.position.y = -0.27; pivot.add(fore);
+    bodyG.add(pivot);
+    return { pivot, sleeve };
+  }
+  const armL = arm(-0.38), armR = arm(0.38);
+
+  // head + face + hair
+  const headG = new THREE.Group(); headG.position.y = 1.46; bodyG.add(headG);
+  headG.add(new THREE.Mesh(G.head, skin));
+  [-0.095, 0.095].forEach(x=>{
+    const eye = new THREE.Mesh(G.eye, darkMat);
+    eye.scale.set(1, 1.3, 0.55); eye.position.set(x, 0.01, 0.225); headG.add(eye);
+  });
+  const hairMat = rpick(hairMats);
+  const style = Math.random();
+  if (style < 0.16){            // cap with brim
+    const capMat = rpick(accentMats);
+    const dome = new THREE.Mesh(G.hairDome, capMat); dome.scale.setScalar(1.03);
+    dome.position.set(0, 0.05, -0.01); dome.rotation.x = -0.1; headG.add(dome);
+    const brim = new THREE.Mesh(G.brim, capMat);
+    brim.scale.set(1, 1, 1.35); brim.position.set(0, 0.1, 0.27); brim.rotation.x = 0.1; headG.add(brim);
+  } else {                      // hair dome, tilted to cover the back of the head
+    const dome = new THREE.Mesh(G.hairDome, hairMat);
+    dome.position.set(0, 0.045, -0.015); dome.rotation.x = -0.18; headG.add(dome);
+    if (style < 0.32){          // bun
+      const bun = new THREE.Mesh(G.bun, hairMat); bun.position.set(0, 0.27, -0.13); headG.add(bun);
+    } else if (style < 0.45){   // spiky tufts
+      [[-0.11, 0.25, 0.03, 0.4], [0, 0.3, -0.02, 0], [0.11, 0.25, 0.03, -0.4]].forEach(([x,y,z,rz])=>{
+        const s = new THREE.Mesh(G.spike, hairMat); s.position.set(x,y,z); s.rotation.z = rz; headG.add(s);
+      });
+    }
+  }
+
   g.traverse(o=>{ if (o.isMesh) o.castShadow = true; });
   scene.add(g);
-  return { group:g, armL, armR, legL, legR, headG,
-           phase: Math.random()*Math.PI*2, runPhase: Math.random()*10 };
+  return { group:g, bodyG, headG,
+           armL: armL.pivot, armR: armR.pivot, legL: legL.pivot, legR: legR.pivot,
+           shirts: [torso, armL.sleeve, armR.sleeve], pants: shorts, shoes: [legL.shoe, legR.shoe],
+           phase: Math.random()*Math.PI*2, runPhase: Math.random()*10,
+           speedJitter: 0.92 + Math.random()*0.16, spawnT: 1, squash: 0 };
+}
+
+// Re-dress a pooled person (e.g. an ex-enemy joining your mob) in new colours.
+function dressPerson(p, bodyMat, pantsMat, shoeMat){
+  p.shirts.forEach(m => m.material = bodyMat);
+  p.pants.material = pantsMat;
+  p.shoes.forEach(m => m.material = shoeMat);
 }
 
 // Formation slots: triangular wedge widening backwards from the leader.
@@ -388,6 +481,7 @@ const rand = (a,b) => a + Math.random()*(b-a);
 function getPerson(){
   const p = personPool.pop() || makePerson(mobMat);
   scene.add(p.group); // re-parent pooled people (e.g. ex-enemies) back to the scene
+  dressPerson(p, mobMat, mobPantsMat, mobShoeMat); // recruits always wear mob colours
   p.group.visible = true; p.group.rotation.set(0,0,0);
   return p;
 }
@@ -647,7 +741,7 @@ function createEnemy(z, forcedCount=null, forcedX=null){
   const persons = [];
   const visual = Math.min(count, 20);
   for (let i=0;i<visual;i++){
-    const p = makePerson(enemyMat);
+    const p = makePerson(enemyMat, enemyPantsMat, enemyShoeMat);
     const col = i % 5, row = Math.floor(i/5);
     p.group.position.set((col-2)*0.62 + rand(-0.08,0.08), 0, row*0.62);
     p.group.rotation.y = Math.PI; // face the incoming mob
@@ -1392,10 +1486,10 @@ function renderSkins(){
     b.addEventListener('click', ()=>{
       initAudio();
       if (save.owned.includes(i)){
-        save.skin = i; mobMat.color.setHex(s.color); persist(); updateShopUI(); sfx.pop();
+        save.skin = i; setMobSkin(s.color); persist(); updateShopUI(); sfx.pop();
       } else if (save.cash >= s.price){
         save.cash -= s.price; save.owned.push(i); save.skin = i;
-        mobMat.color.setHex(s.color); persist(); updateShopUI(); sfx.good();
+        setMobSkin(s.color); persist(); updateShopUI(); sfx.good();
       } else {
         tone(200,120,0.15,'square',0.05);
       }
@@ -1409,7 +1503,7 @@ $('playBtn').addEventListener('click', ()=>{ sfx.pop(); startLevel(); });
 $('resetBtn').addEventListener('click', ()=>{
   if (!confirm('Reset all progress, cash and upgrades?')) return;
   save = { cash:0, level:1, up:{mob:0,speed:0,income:0}, skin:0, owned:[0] };
-  mobMat.color.setHex(SKINS[0].color);
+  setMobSkin(SKINS[0].color);
   persist(); goMenu();
 });
 $('muteBtn').addEventListener('click', e=>{
@@ -1430,7 +1524,7 @@ document.addEventListener('visibilitychange', ()=>{ if (document.hidden && state
 buildLevel();
 setMobCount(startMobOf());
 activeMobs.forEach((p,i)=>{ const s=slots[i]; p.group.position.set(s.x,0,s.z); });
-mobMat.color.setHex(SKINS[save.skin].color);
+setMobSkin(SKINS[save.skin].color);
 updateShopUI();
 animate();
 </script>
