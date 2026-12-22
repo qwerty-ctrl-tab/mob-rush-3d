@@ -25,6 +25,11 @@ namespace MobRush
         public GameState State { get; private set; } = GameState.WaitingForInput;
         public float Progress { get; private set; }
 
+        private bool _finaleActive;
+        /// <summary>True during the castle finale: crowd-count hitting 0 is then
+        /// judged by CastleFinaleController (win if the gate falls), not auto-defeat.</summary>
+        public bool FinaleActive => _finaleActive;
+
         public UnityEvent RunStarted = new UnityEvent();
         public UnityEvent Victory = new UnityEvent();
         public UnityEvent Defeat = new UnityEvent();
@@ -96,6 +101,12 @@ namespace MobRush
             progressUI.SetProgress(Progress);
         }
 
+        /// <summary>Armed by CastleFinaleController when the smash begins.</summary>
+        public void BeginFinale()
+        {
+            _finaleActive = true;
+        }
+
         /// <summary>Called by the Phase 3 castle controller. Forces progress to exactly 100%.</summary>
         public void NotifyCastleDestroyed()
         {
@@ -117,7 +128,7 @@ namespace MobRush
 
         private void OnCrowdCountChanged(int count)
         {
-            if (count <= 0 && State == GameState.Running) NotifyDefeat();
+            if (count <= 0 && State == GameState.Running && !_finaleActive) NotifyDefeat();
         }
 
         [ContextMenu("Debug: Force Victory (test 100% progress)")]

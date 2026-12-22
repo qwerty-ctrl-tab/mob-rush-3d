@@ -47,6 +47,9 @@ namespace MobRush
         private float _effectiveHalfWidth;
         private float _prevRootX;
         private float _latVelSmooth;
+        private float _speedScale = 1f;
+        private float _frontLocalZ;
+        private float _cheerUntil;
         private Vector2 _lastPointerPos;
         private bool _pointerTracked;
         private Material _teamMat;
@@ -56,6 +59,8 @@ namespace MobRush
 
         public int Count => _active.Count;
         public Vector3 Centroid => crowdRoot.position;
+        /// <summary>World Z of the foremost active unit (castle/enemy triggers use this, not the root).</summary>
+        public float FrontZ => crowdRoot.position.z + _frontLocalZ;
         public float EffectiveHalfWidth => _effectiveHalfWidth;
         public GameFlow Flow => flow;
         public bool Running { get; private set; }
@@ -164,7 +169,7 @@ namespace MobRush
             RecalcEffectiveHalfWidth();
             CountChanged?.Invoke(_active.Count);
 
-            if (_active.Count == 0 && flow != null && flow.State == GameState.Running)
+            if (_active.Count == 0 && flow != null && flow.State == GameState.Running && !flow.FinaleActive)
                 flow.NotifyDefeat();
         }
 
@@ -176,12 +181,48 @@ namespace MobRush
         [ContextMenu("Debug: Set 5 units")]
         public void DebugSet5() => SetCount(5);
 
+        /// <summary>Phase 3: temporary forward-speed multiplier (enemy clashes slow the crowd).</summary>
+        public void SetSpeedScale(float scale) => _speedScale = Mathf.Max(0f, scale);
+
+        /// <summary>Phase 3: surviving units hop/cheer for a few seconds (castle climax).</summary>
+        public void CheerFor(float duration) => _cheerUntil = Time.time + duration;
+
+        /// <summary>Phase 3: removes and returns the foremost unit (castle launches / clash deaths).
+        /// The unit is NOT despawned yet — animate it, then call ReturnUnitToPool.</summary>
+        public MobUnit TakeFrontUnit()
+        {
+            if (_active.Count == 0) return null;
+            int best = 0;
+            float bestZ = float.MinValue;
+            for (int i = 0; i < _active.Count; i++)
+            {
+                float z = _active[i].transform.position.z;
+                if (z > bestZ) { bestZ = z; best = i; }
+            }
+            MobUnit u = _active[best];
+            _active.RemoveAt(best);
+            RecalcEffectiveHalfWidth();
+            CountChanged?.Invoke(_active.Count);
+            return u;
+        }
+
+        public void ReturnUnitToPool(MobUnit unit)
+        {
+            if (unit != null) _pool.Release(unit);
+        }
+
         private void RecalcEffectiveHalfWidth()
         {
             float half = 0f;
+            float front = float.MinValue;
             for (int i = 0; i < _active.Count; i++)
-                half = Mathf.Max(half, Mathf.Abs(SlotLocal(i).x));
+            {
+                Vector3 s = SlotLocal(i);
+                half = Mathf.Max(half, Mathf.Abs(s.x));
+                front = Mathf.Max(front, s.z);
+            }
             _effectiveHalfWidth = half;
+            _frontLocalZ = _active.Count > 0 ? front : 0f;
         }
 
         // ------------------------------------------------------------------ slots
@@ -247,7 +288,7 @@ namespace MobRush
 
             float laneK = 1f - Mathf.Exp(-12f * Time.deltaTime);
             pos.x = Mathf.Lerp(pos.x, ClampTargetX(), laneK);
-            if (Running) pos.z += forwardSpeed * Time.deltaTime;
+            if (Running) pos.z += forwardSpeed * _speedScale * Time.deltaTime;
             crowdRoot.position = pos;
 
             // Smoothed lateral velocity -> bank/turn into the movement (yaw ±18°, roll ±12°).
@@ -265,7 +306,10 @@ namespace MobRush
             for (int i = 0; i < _active.Count; i++)
             {
                 MobUnit u = _active[i];
-                u.transform.position = Vector3.Lerp(u.transform.position, SlotWorld(i, u), damp);
+                Vector3 target = SlotWorld(i, u);
+                if (Time.time < _cheerUntil)
+                    target.y += Mathf.Abs(Mathf.Sin(Time.time * 9f + u.JostlePhase * 3f)) * 0.4f;
+                u.transform.position = Vector3.Lerp(u.transform.position, target, damp);
                 u.transform.rotation = Quaternion.Slerp(u.transform.rotation, bankRot, damp);
             }
 
