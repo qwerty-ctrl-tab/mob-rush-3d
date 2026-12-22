@@ -6,3 +6,4 @@ build/
 android/local.properties
 record-test.html
 .DS_Store
+__pycache__/
