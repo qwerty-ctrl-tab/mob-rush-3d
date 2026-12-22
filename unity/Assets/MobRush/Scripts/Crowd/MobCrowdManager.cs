@@ -24,11 +24,14 @@ namespace MobRush
         [SerializeField] private MobUnit unitPrefab;
         [SerializeField] private GameFlow flow;
 
+        [Header("Team Skin (Phase 2)")]
+        [SerializeField] private MobSkinConfig activeSkin;
+
         [Header("Crowd")]
         [SerializeField] private int initialCount = 10;
         [SerializeField] private float forwardSpeed = 12f;
-        [SerializeField] private float unitSpacing = 0.55f;
-        [SerializeField] private int columns = 7;
+        [SerializeField] private float unitSpacing = 0.38f;
+        [SerializeField] private float maxCrowdHalfWidth = 1.8f;
         [SerializeField] private float followDamping = 10f;
 
         [Header("Road / Lane")]
@@ -42,8 +45,12 @@ namespace MobRush
 
         private float _targetX;
         private float _effectiveHalfWidth;
+        private float _prevRootX;
+        private float _latVelSmooth;
         private Vector2 _lastPointerPos;
         private bool _pointerTracked;
+        private Material _teamMat;
+        private Material _accentMat;
 
         public event Action<int> CountChanged;
 
@@ -65,6 +72,8 @@ namespace MobRush
             foreach (MobUnit u in tmp) _pool.Release(u);
 
             _targetX = crowdRoot.position.x;
+            _prevRootX = crowdRoot.position.x;
+            BuildSkinMaterials();
             SetCount(initialCount);
         }
 
@@ -80,7 +89,11 @@ namespace MobRush
             return Instantiate(unitPrefab, crowdRoot.parent);
         }
 
-        private void OnGetUnit(MobUnit u) => u.OnSpawned();
+        private void OnGetUnit(MobUnit u)
+        {
+            u.OnSpawned();
+            if (_teamMat != null && _accentMat != null) u.ApplySkin(_teamMat, _accentMat);
+        }
         private void OnReleaseUnit(MobUnit u) => u.OnDespawned();
         private void OnDestroyUnit(MobUnit u) => Destroy(u.gameObject);
 
@@ -99,6 +112,32 @@ namespace MobRush
         public void UnregisterPad(GroundPadController pad) => _pads.Remove(pad);
 
         public void SetRunning(bool running) => Running = running;
+
+        // ------------------------------------------------------------------ skin (Phase 2)
+
+        private void BuildSkinMaterials()
+        {
+            if (activeSkin == null) return;
+            _teamMat = activeSkin.teamMaterial != null ? activeSkin.teamMaterial : MakeInstancedMat(activeSkin.teamColor);
+            _accentMat = activeSkin.accentMaterial != null ? activeSkin.accentMaterial : MakeInstancedMat(activeSkin.accentColor);
+        }
+
+        private static Material MakeInstancedMat(Color color)
+        {
+            Shader shader = Shader.Find("Universal Render Pipeline/Lit");
+            Material mat = new Material(shader) { color = color };
+            mat.enableInstancing = true; // one shared material -> GPU instancing batches the crowd
+            return mat;
+        }
+
+        /// <summary>Swaps the whole crowd to a new unified skin (shop / selection).</summary>
+        public void SetSkin(MobSkinConfig config)
+        {
+            activeSkin = config;
+            BuildSkinMaterials();
+            if (_teamMat == null || _accentMat == null) return;
+            foreach (MobUnit u in _active) u.ApplySkin(_teamMat, _accentMat);
+        }
 
         // ------------------------------------------------------------------ count
 
@@ -131,6 +170,12 @@ namespace MobRush
 
         public void AddCount(int delta) => SetCount(_active.Count + delta);
 
+        [ContextMenu("Debug: Set 150 units")]
+        public void DebugSet150() => SetCount(150);
+
+        [ContextMenu("Debug: Set 5 units")]
+        public void DebugSet5() => SetCount(5);
+
         private void RecalcEffectiveHalfWidth()
         {
             float half = 0f;
@@ -143,10 +188,25 @@ namespace MobRush
 
         private Vector3 SlotLocal(int index)
         {
-            int col = index % columns;
-            int row = index / columns;
-            float x = (col - (columns - 1) / 2f) * unitSpacing;
-            float z = -row * unitSpacing * 0.9f;
+            // Golden-angle spiral (Phase 2): organic, even packing. Slot i never
+            // moves when the count changes, so gates never reshuffle the crowd.
+            const float GoldenAngle = 2.3999632f;
+            float r = unitSpacing * Mathf.Sqrt(index);
+            float a = index * GoldenAngle;
+            float x = Mathf.Cos(a) * r;
+            float z = Mathf.Sin(a) * r;
+
+            // Dynamic width cap (critical for lane control): overflow beyond
+            // maxCrowdHalfWidth is pushed backward (-Z) into a teardrop tail
+            // instead of spilling across both lanes.
+            float excess = Mathf.Max(0f, Mathf.Abs(x) - maxCrowdHalfWidth);
+            x = Mathf.Clamp(x, -maxCrowdHalfWidth, maxCrowdHalfWidth);
+            z -= excess * 0.85f;
+
+            // Slight depth stretch, and shift the disc back so its front sits
+            // just ahead of / at the leader root, tail streaming behind.
+            float shift = 0.65f * unitSpacing * Mathf.Sqrt(Mathf.Max(1, _active.Count));
+            z = z * 1.15f - shift;
             return new Vector3(x, 0f, z);
         }
 
@@ -156,10 +216,19 @@ namespace MobRush
             return Mathf.Clamp(x, -lim, lim);
         }
 
-        private Vector3 SlotWorld(int index)
+        private Vector3 SlotWorld(int index, MobUnit unit = null)
         {
             Vector3 s = SlotLocal(index);
-            return new Vector3(ClampRoadX(crowdRoot.position.x + s.x), 0f, crowdRoot.position.z + s.z);
+            float x = s.x;
+            float z = s.z;
+            if (unit != null)
+            {
+                // Per-unit static noise + time-based jostle: a living crowd, not a slab.
+                x += unit.NoiseOffset.x + Mathf.Sin(Time.time * 2.7f + unit.JostlePhase) * 0.035f;
+                z += unit.NoiseOffset.z + Mathf.Cos(Time.time * 2.3f + unit.JostlePhase * 1.7f) * 0.03f;
+            }
+            // Hard clamp: no unit ever leaves the road (plus the 0.35m margin).
+            return new Vector3(ClampRoadX(crowdRoot.position.x + x), 0f, crowdRoot.position.z + z);
         }
 
         private void SnapToSlot(int index, MobUnit unit)
@@ -181,11 +250,23 @@ namespace MobRush
             if (Running) pos.z += forwardSpeed * Time.deltaTime;
             crowdRoot.position = pos;
 
+            // Smoothed lateral velocity -> bank/turn into the movement (yaw ±18°, roll ±12°).
+            float dtSafe = Mathf.Max(Time.deltaTime, 0.0001f);
+            float latVel = (pos.x - _prevRootX) / dtSafe;
+            _prevRootX = pos.x;
+            _latVelSmooth = Mathf.Lerp(_latVelSmooth, latVel, 1f - Mathf.Exp(-8f * Time.deltaTime));
+            float yawDeg = Mathf.Clamp(_latVelSmooth * 2.2f, -18f, 18f);
+            float rollDeg = Mathf.Clamp(-_latVelSmooth * 1.5f, -12f, 12f);
+            Quaternion bankRot = Quaternion.Euler(0f, yawDeg, rollDeg);
+
+            // Frame-rate-independent exponential damping toward the slot
+            // (equivalent stability to SmoothDamp, no per-unit velocity state).
             float damp = 1f - Mathf.Exp(-followDamping * Time.deltaTime);
             for (int i = 0; i < _active.Count; i++)
             {
                 MobUnit u = _active[i];
-                u.transform.position = Vector3.Lerp(u.transform.position, SlotWorld(i), damp);
+                u.transform.position = Vector3.Lerp(u.transform.position, SlotWorld(i, u), damp);
+                u.transform.rotation = Quaternion.Slerp(u.transform.rotation, bankRot, damp);
             }
 
             if (Running) ResolveGatesAndPads(prevZ, pos.z);
